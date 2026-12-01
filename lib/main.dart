@@ -83,6 +83,7 @@ class AttendanceController extends ChangeNotifier {
 
   bool isLoading = true;
   bool isAuthenticating = false;
+  String? activeActionType;
   double dailyTargetHours = 8.0;
   int selectedYear = DateTime.now().year;
   int selectedMonth = DateTime.now().month;
@@ -167,12 +168,6 @@ class AttendanceController extends ChangeNotifier {
     return total;
   }
 
-  Duration get selectedMonthTargetDuration {
-    final daysInMonth = DateTime(selectedYear, selectedMonth + 1, 0).day;
-    final minutes = (daysInMonth * dailyTargetHours * 60).round();
-    return Duration(minutes: minutes);
-  }
-
   static bool _isSameDay(DateTime a, DateTime b) {
     return a.year == b.year && a.month == b.month && a.day == b.day;
   }
@@ -185,9 +180,25 @@ class AttendanceController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<String?> punchAttendance() async {
+  Future<String?> punchCheckIn() async {
     if (isAuthenticating) return null;
+    if (activeEntry != null) {
+      return 'يوجد تسجيل حضور مفتوح بالفعل. اضغط على زر بصمة الانصراف أولًا.';
+    }
+    return _runBiometricPunch(isCheckOut: false);
+  }
+
+  Future<String?> punchCheckOut() async {
+    if (isAuthenticating) return null;
+    if (activeEntry == null) {
+      return 'لا يوجد تسجيل حضور مفتوح. اضغط على زر بصمة الحضور أولًا.';
+    }
+    return _runBiometricPunch(isCheckOut: true);
+  }
+
+  Future<String?> _runBiometricPunch({required bool isCheckOut}) async {
     isAuthenticating = true;
+    activeActionType = isCheckOut ? 'out' : 'in';
     statusMessage = null;
     notifyListeners();
 
@@ -198,13 +209,13 @@ class AttendanceController extends ChangeNotifier {
         return 'الجهاز لا يدعم البصمة أو قفل الشاشة البيومتري.';
       }
 
-      final isCheckingOut = activeEntry != null;
+      final biometrics = await _auth.getAvailableBiometrics();
       final authenticated = await _auth.authenticate(
-        localizedReason: isCheckingOut
+        localizedReason: isCheckOut
             ? 'يرجى تأكيد بصمتك لتسجيل الانصراف'
             : 'يرجى تأكيد بصمتك لتسجيل الحضور',
         options: const AuthenticationOptions(
-          biometricOnly: true,
+          biometricOnly: false,
           stickyAuth: true,
           useErrorDialogs: true,
         ),
@@ -214,13 +225,17 @@ class AttendanceController extends ChangeNotifier {
         return 'تم إلغاء التحقق بالبصمة أو لم يتطابق.';
       }
 
+      final methodLabel = biometrics.contains(BiometricType.fingerprint)
+          ? 'بصمة الإصبع'
+          : 'قفل الهاتف البيومتري';
+
       final now = DateTime.now();
-      if (activeEntry == null) {
+      if (!isCheckOut) {
         final newEntry = AttendanceEntry(
           id: 'att_${now.millisecondsSinceEpoch}',
           checkIn: now,
           checkOut: null,
-          authMethod: 'بصمة الإصبع',
+          authMethod: methodLabel,
         );
         entries = [newEntry, ...entries];
         selectedYear = now.year;
@@ -248,6 +263,7 @@ class AttendanceController extends ChangeNotifier {
       return 'حدث خطأ أثناء التحقق البيومتري.';
     } finally {
       isAuthenticating = false;
+      activeActionType = null;
       notifyListeners();
     }
   }
@@ -359,8 +375,14 @@ class AttendanceHomePage extends StatefulWidget {
 }
 
 class _AttendanceHomePageState extends State<AttendanceHomePage> {
-  Future<void> _onPunch() async {
-    final msg = await widget.controller.punchAttendance();
+  Future<void> _onCheckIn() async {
+    final msg = await widget.controller.punchCheckIn();
+    if (!mounted || msg == null) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+  }
+
+  Future<void> _onCheckOut() async {
+    final msg = await widget.controller.punchCheckOut();
     if (!mounted || msg == null) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
@@ -414,6 +436,8 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
         final daysInMonth = DateTime(c.selectedYear, c.selectedMonth + 1, 0).day;
         final now = DateTime.now();
         final isCurrentMonth = c.selectedYear == now.year && c.selectedMonth == now.month;
+        final canCheckIn = !c.isAuthenticating && !isCheckedIn;
+        final canCheckOut = !c.isAuthenticating && isCheckedIn;
 
         return Scaffold(
           appBar: AppBar(
@@ -471,24 +495,42 @@ class _AttendanceHomePageState extends State<AttendanceHomePage> {
                         ],
                       ),
                       const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        height: 54,
-                        child: FilledButton.icon(
-                          onPressed: c.isAuthenticating ? null : _onPunch,
-                          icon: c.isAuthenticating
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : Icon(isCheckedIn ? Icons.logout : Icons.fingerprint),
-                          label: Text(
-                            c.isAuthenticating
-                                ? 'جاري التحقق بالبصمة...'
-                                : (isCheckedIn ? 'بصمة انصراف' : 'بصمة حضور'),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: 54,
+                              child: FilledButton.icon(
+                                onPressed: canCheckIn ? _onCheckIn : null,
+                                icon: (c.isAuthenticating && c.activeActionType == 'in')
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.fingerprint),
+                                label: const Text('بصمة حضور'),
+                              ),
+                            ),
                           ),
-                        ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: SizedBox(
+                              height: 54,
+                              child: FilledButton.tonalIcon(
+                                onPressed: canCheckOut ? _onCheckOut : null,
+                                icon: (c.isAuthenticating && c.activeActionType == 'out')
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.fingerprint),
+                                label: const Text('بصمة انصراف'),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
