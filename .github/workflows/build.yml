@@ -1,0 +1,77 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ "**" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Generate Android platform files
+        run: |
+          flutter create --platforms=android --project-name attendance_biometric --org com.attendance.biometric .
+          rm -rf test
+
+      - name: Configure Android manifest and permissions
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+
+          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest_path.read_text(encoding="utf-8")
+
+          if "android.permission.USE_BIOMETRIC" not in content:
+              content = content.replace(
+                  "<application",
+                  '<uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <uses-permission android:name="android.permission.USE_FINGERPRINT" />\n    <application',
+                  1,
+              )
+
+          content = content.replace('android:label="attendance_biometric"', 'android:label="بصمة الدوام"')
+          manifest_path.write_text(content, encoding="utf-8")
+
+          main_activity = Path("android/app/src/main/kotlin/com/attendance/biometric/MainActivity.kt")
+          if main_activity.exists():
+              main_activity.write_text(
+                  'package com.attendance.biometric\n\n'
+                  'import io.flutter.embedding.android.FlutterFragmentActivity\n\n'
+                  'class MainActivity : FlutterFragmentActivity()\n',
+                  encoding="utf-8",
+              )
+
+          gradle_path = Path("android/app/build.gradle")
+          if gradle_path.exists():
+              g = gradle_path.read_text(encoding="utf-8")
+              g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
+              g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
+              gradle_path.write_text(g, encoding="utf-8")
+          EOF
+
+      - name: Install dependencies and build APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: attendance-biometric-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
