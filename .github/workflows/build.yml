@@ -52,20 +52,19 @@ jobs:
           content = content.replace('android:label="attendance_biometric"', 'android:label="بصمة الدوام"')
           manifest_path.write_text(content, encoding="utf-8")
 
-          # تحديث جميع ملفات MainActivity.kt الموجودة لضمان وراثة FlutterFragmentActivity
+          # استبدال وراثة MainActivity بأمان داخل ملف MainActivity.kt الأصلي
           kotlin_dir = Path("android/app/src/main/kotlin")
           kt_files = list(kotlin_dir.rglob("MainActivity.kt"))
-          if not kt_files:
-              kt_files = [kotlin_dir / "com/attendance/biometric/MainActivity.kt"]
-
           for kt_file in kt_files:
-              kt_file.parent.mkdir(parents=True, exist_ok=True)
-              kt_file.write_text(
-                  "package com.attendance.biometric\n\n"
-                  "import io.flutter.embedding.android.FlutterFragmentActivity\n\n"
-                  "class MainActivity : FlutterFragmentActivity()\n",
-                  encoding="utf-8",
-              )
+              text = kt_file.read_text(encoding="utf-8")
+              if "io.flutter.embedding.android.FlutterFragmentActivity" not in text:
+                  text = text.replace(
+                      "import io.flutter.embedding.android.FlutterActivity",
+                      "import io.flutter.embedding.android.FlutterFragmentActivity",
+                  )
+                  text = text.replace(": FlutterActivity()", ": FlutterFragmentActivity()")
+                  text = text.replace(": FlutterActivity", ": FlutterFragmentActivity")
+                  kt_file.write_text(text, encoding="utf-8")
 
           gradle_path = Path("android/app/build.gradle")
           if gradle_path.exists():
