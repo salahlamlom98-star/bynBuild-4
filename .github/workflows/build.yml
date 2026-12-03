@@ -1,86 +1,80 @@
-name: Build APK
+name: Build Android APK
 
 on:
   push:
-    branches: [ "**" ]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout source
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
-      - name: Setup Flutter
+      - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.24.5'
-          channel: 'stable'
+          channel: stable
           cache: true
 
-      - name: Generate Android platform files
-        run: |
-          flutter create --platforms=android --project-name attendance_biometric --org com.attendance.biometric .
-          rm -rf test
+      - name: Generate Android platform
+        run: flutter create --platforms=android --org com.example --project-name attendance_fingerprint .
 
-      - name: Configure Android manifest, activity, and permissions
+      - name: Configure Android biometric support
+        shell: bash
         run: |
-          python3 - <<'EOF'
+          python3 - <<'PY'
           from pathlib import Path
+          import re
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          s = manifest.read_text()
+          if "android.permission.USE_BIOMETRIC" not in s:
+              s = s.replace("<application", '    <uses-permission android:name="android.permission.USE_BIOMETRIC" />\n    <uses-permission android:name="android.permission.USE_FINGERPRINT" />\n    <application', 1)
+          s = s.replace('android:label="attendance_fingerprint"', 'android:label="بصمة الدوام"')
+          manifest.write_text(s)
+          for p in Path("android/app/src/main").rglob("MainActivity.kt"):
+              s = p.read_text()
+              s = s.replace("import io.flutter.embedding.android.FlutterActivity", "import io.flutter.embedding.android.FlutterFragmentActivity")
+              s = s.replace(": FlutterActivity()", ": FlutterFragmentActivity()")
+              p.write_text(s)
+          for name in ("android/app/build.gradle", "android/app/build.gradle.kts"):
+              p = Path(name)
+              if p.exists():
+                  s = p.read_text()
+                  if name.endswith(".kts"):
+                      s = re.sub(r"minSdk\\s*=\\s*flutter\\.minSdkVersion", "minSdk = 23", s)
+                  else:
+                      s = re.sub(r"minSdkVersion\\s+flutter\\.minSdkVersion", "minSdkVersion 23", s)
+                  p.write_text(s)
+          PY
 
-          manifest_path = Path("android/app/src/main/AndroidManifest.xml")
-          content = manifest_path.read_text(encoding="utf-8")
+      - name: Remove generated tests
+        run: rm -rf test
 
-          for perm in (
-              "android.permission.USE_BIOMETRIC",
-              "android.permission.USE_FINGERPRINT",
-          ):
-              if perm not in content:
-                  content = content.replace(
-                      "<application",
-                      f'<uses-permission android:name="{perm}" />\n    <application',
-                      1,
-                  )
+      - name: Get dependencies
+        run: flutter pub get
 
-          content = content.replace('android:label="attendance_biometric"', 'android:label="بصمة الدوام"')
-          manifest_path.write_text(content, encoding="utf-8")
+      - name: Generate app launcher icon
+        run: dart run flutter_launcher_icons
 
-          # استبدال وراثة MainActivity بأمان داخل ملف MainActivity.kt الأصلي
-          kotlin_dir = Path("android/app/src/main/kotlin")
-          kt_files = list(kotlin_dir.rglob("MainActivity.kt"))
-          for kt_file in kt_files:
-              text = kt_file.read_text(encoding="utf-8")
-              if "io.flutter.embedding.android.FlutterFragmentActivity" not in text:
-                  text = text.replace(
-                      "import io.flutter.embedding.android.FlutterActivity",
-                      "import io.flutter.embedding.android.FlutterFragmentActivity",
-                  )
-                  text = text.replace(": FlutterActivity()", ": FlutterFragmentActivity()")
-                  text = text.replace(": FlutterActivity", ": FlutterFragmentActivity")
-                  kt_file.write_text(text, encoding="utf-8")
+      - name: Analyze
+        run: flutter analyze
 
-          gradle_path = Path("android/app/build.gradle")
-          if gradle_path.exists():
-              g = gradle_path.read_text(encoding="utf-8")
-              g = g.replace("compileSdk = flutter.compileSdkVersion", "compileSdk = 35")
-              g = g.replace("targetSdk = flutter.targetSdkVersion", "targetSdk = 35")
-              gradle_path.write_text(g, encoding="utf-8")
-          EOF
+      - name: Build release APK
+        run: flutter build apk --release
 
-      - name: Install dependencies and build APK
-        run: |
-          flutter pub get
-          flutter build apk --release
-
-      - name: Upload APK artifact
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: attendance-biometric-apk
+          name: attendance-fingerprint-apk
           path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
